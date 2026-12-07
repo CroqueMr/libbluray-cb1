@@ -71,7 +71,7 @@ All documentation about libbluray is available [here](https://videolan.videolan.
 
 1. Install [Meson](https://mesonbuild.com/) (0.60 or higher), [Ninja](https://ninja-build.org/)
 2. Install libxml2-dev, freetype2-dev, fontconfig-dev *(on Unixes)*
-3. Install Java JDK and releated pacakges to activate BD-J menus
+3. Install Java JDK and related packages to activate BD-J menus. Note that, at runtime, Java >= 24 will cause issues due to lack of support for SecurityManager.
 4. Run `mkdir build && cd build` to create a build directory and enter it
 5. Run `meson setup ..` to configure meson, add `--default-library=static` if static linking is desired
 6. Run `ninja` to compile

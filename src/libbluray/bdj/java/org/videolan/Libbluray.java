@@ -140,17 +140,19 @@ public class Libbluray {
             if (getJavaMajor() < 18)
                 throw ex;
 
-            /* Workaround for Java 18 security manager issues.
-             *   Suggested method (setting security manager to "allow" in command line args)
-             *   fails with older Java versions.
-             *   And, Java version is hard to figure out before launching JVM.
-             */
+            /* Workaround for Java 18+ security manager issues. */
             System.err.println("Detected Java >= 18, trying setSecurityManager() workaround");
             try {
-                Method method = System.class.getDeclaredMethod("implSetSecurityManager",
-                                                              new Class [] { SecurityManager.class });
-                method.setAccessible(true);
-                method.invoke(null, new Object [] { (Object)sm } );
+                if (getJavaMajor() < 24) {
+                    /* "implSetSecurityManager" was removed in Java 24 */
+                    Method method = System.class.getDeclaredMethod("implSetSecurityManager",
+                                                                  new Class [] { SecurityManager.class });
+                    method.setAccessible(true);
+                    method.invoke(null, new Object [] { (Object)sm } );
+                }
+                if (sm != null && System.getSecurityManager() == null) {
+                    System.err.println(String.format("Unable to set up SecurityManager. It was completely removed in Java >= 24. Current Java version is %d.", getJavaMajor()));
+                }
                 return;
             } catch (Exception ex2) {
                 System.err.println("" + ex2);
