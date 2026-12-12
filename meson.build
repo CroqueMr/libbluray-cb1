@@ -2,7 +2,7 @@
 # SPDX-License-Identifier: MIT
 
 project('libbluray', 'c',
-    version: '1.5.1',
+    version: '1.5.2',
     subproject_dir: 'contrib',
     default_options: ['buildtype=debugoptimized',
                       'c_std=c99',
@@ -82,8 +82,6 @@ endif
 
 if host_machine.cpu_family() == 'x86_64'
     java_arch = 'amd64'
-elif host_machine.cpu_family() == 'aarch64'
-    java_arch = 'arm'
 elif host_machine.cpu_family() == 'x86'
     java_arch = 'i386'
 else

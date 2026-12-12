@@ -140,17 +140,19 @@ public class Libbluray {
             if (getJavaMajor() < 18)
                 throw ex;
 
-            /* Workaround for Java 18 security manager issues.
-             *   Suggested method (setting security manager to "allow" in command line args)
-             *   fails with older Java versions.
-             *   And, Java version is hard to figure out before launching JVM.
-             */
+            /* Workaround for Java 18+ security manager issues. */
             System.err.println("Detected Java >= 18, trying setSecurityManager() workaround");
             try {
-                Method method = System.class.getDeclaredMethod("implSetSecurityManager",
-                                                              new Class [] { SecurityManager.class });
-                method.setAccessible(true);
-                method.invoke(null, new Object [] { (Object)sm } );
+                if (getJavaMajor() < 24) {
+                    /* "implSetSecurityManager" was removed in Java 24 */
+                    Method method = System.class.getDeclaredMethod("implSetSecurityManager",
+                                                                  new Class [] { SecurityManager.class });
+                    method.setAccessible(true);
+                    method.invoke(null, new Object [] { (Object)sm } );
+                }
+                if (sm != null && System.getSecurityManager() == null) {
+                    System.err.println(String.format("Unable to set up SecurityManager. It was completely removed in Java >= 24. Current Java version is %d.", getJavaMajor()));
+                }
                 return;
             } catch (Exception ex2) {
                 System.err.println("" + ex2);
@@ -413,6 +415,7 @@ public class Libbluray {
         if (nativePointer == 0) {
             return;
         }
+        shuttingDown = true;
         try {
             stopTitle(true);
             BDJLoader.shutdown();
@@ -445,6 +448,7 @@ public class Libbluray {
             System.err.println("cleanup failed: " + e + "\n" + Logger.dumpStack(e));
         }
         nativePointer = 0;
+        shuttingDown = false;
         titleInfos = null;
         synchronized (bdjoFilesLock) {
             bdjoFiles = null;
@@ -901,5 +905,12 @@ public class Libbluray {
                                               int x0, int y0, int x1, int y1);
 
     private static long nativePointer = 0;
+
+    /* true while shutdown() is stopping Xlets (disc is being closed) */
+    private static volatile boolean shuttingDown = false;
+
+    static boolean isShuttingDown() {
+        return shuttingDown;
+    }
     private static TitleInfo[] titleInfos = null;
 }
