@@ -151,7 +151,8 @@ public class Libbluray {
                     method.invoke(null, new Object [] { (Object)sm } );
                 }
                 if (sm != null && System.getSecurityManager() == null) {
-                    System.err.println(String.format("Unable to set up SecurityManager. It was completely removed in Java >= 24. Current Java version is %d.", getJavaMajor()));
+                    System.err.println("Unable to set up SecurityManager. It was completely removed in Java >= 24. "
+                                       + "Current Java version is " + getJavaMajor() + ".");
                 }
                 return;
             } catch (Exception ex2) {
