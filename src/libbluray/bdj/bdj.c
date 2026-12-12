@@ -887,11 +887,48 @@ static const char * const java_base_exports[] = {
 };
 static const size_t num_java_base_exports = sizeof(java_base_exports) / sizeof(java_base_exports[0]);
 
+/*
+ * Return the major version of the JDK at java_home (from the "release" file
+ * typically shipped with Java, though not guaranteed), or 0 if it cannot be
+ * determined.
+ */
+static int _get_jvm_major_version(const char *java_home)
+{
+    char *path, *p, line[256];
+    FILE *fp;
+    int major = 0;
+
+    if (!java_home) {
+        return 0;
+    }
+
+    path = str_printf("%s" DIR_SEP "release", java_home);
+    if (!path) {
+        return 0;
+    }
+
+    fp = fopen(path, "r");
+    X_FREE(path);
+    if (!fp) {
+        return 0;
+    }
+    while (fgets(line, sizeof(line), fp)) {
+        p = strstr(line, "JAVA_VERSION=");
+        if (p) {
+            p += strlen("JAVA_VERSION=");
+            if (*p == '"')
+                p++;
+            major = atoi(p);
+            break;
+        }
+    }
+    fclose(fp);
+    return major;
+}
+
 static int _create_jvm(void *jvm_lib, const char *java_home, BDJ_CONFIG *cfg,
                        JNIEnv **env, JavaVM **jvm)
 {
-    (void)java_home;  /* used only with J2ME */
-
     fptr_JNI_CreateJavaVM JNI_CreateJavaVM_fp;
     JavaVMOption option[96];
     int n = 0, result, java_9;
@@ -914,18 +951,36 @@ static int _create_jvm(void *jvm_lib, const char *java_home, BDJ_CONFIG *cfg,
 
     memset(option, 0, sizeof(option));
 
+    int jvm_major_version = _get_jvm_major_version(java_home);
+    if (jvm_major_version == 0) {
+        BD_DEBUG(DBG_BDJ, "Unable to detect the exact JVM version.\n");
+    } else {
+        BD_DEBUG(DBG_BDJ, "Detected Java %d.\n", jvm_major_version);
+    }
+
+    if (jvm_major_version >= 24) {
+        /* It seems the main use of SecurityManager is to intercept file read.
+         * a better solution may eventually be needed. */
+        BD_DEBUG(DBG_BDJ | DBG_CRIT, "JDK %d does not support SecurityManager, which may cause problems. Mounting the disk file system may help.\n", jvm_major_version);
+    } else if (jvm_major_version >= 17) {
+        /* From Java 17 to Java 23, it is possible to allow the use of
+         * SecurityManager via this extra flag. It has been removed in Java
+         * 24, and SecurityManager can't be used anymore.
+         * Absence of this flag will silently fail SecurityManager initialisation. */
+        option[n++].optionString = str_dup   ("-Djava.security.manager=allow");
+    }
+
     option[n++].optionString = str_dup   ("-Dawt.toolkit=java.awt.BDToolkit");
     option[n++].optionString = str_dup   ("-Djava.awt.graphicsenv=java.awt.BDGraphicsEnvironment");
     option[n++].optionString = str_dup   ("-Djava.awt.headless=false");
     option[n++].optionString = str_dup   ("-Xms256M");
     option[n++].optionString = str_dup   ("-Xmx256M");
     option[n++].optionString = str_dup   ("-Xss2048k");
-#if !defined(_WIN32) && !defined(HAVE_BDJ_J2ME)
-    /* The embedding player owns process shutdown on POSIX. */
+#ifndef HAVE_BDJ_J2ME
+    /* Leave SIGINT, SIGTERM and SIGHUP to the application. Without -Xrs HotSpot installs its
+     * own handlers and calls exit() from a JVM thread while the application is running. */
     option[n++].optionString = str_dup   ("-Xrs");
 #endif
-    option[n++].optionString = str_dup   ("-Djava.awt.headless=false");
-    BD_DEBUG(DBG_CRIT | DBG_BDJ, "Disable X11 check\n");
 #ifdef HAVE_BDJ_J2ME
     option[n++].optionString = str_printf("-Djava.home=%s", java_home);
     option[n++].optionString = str_printf("-Xbootclasspath/a:%s/lib/xmlparser.jar", java_home);
