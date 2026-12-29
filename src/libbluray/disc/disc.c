@@ -694,6 +694,14 @@ BD_FILE_H *disc_open_stream(BD_DISC *disc, const char *file)
 {
     BD_FILE_H *fp = disc_open_file(disc, "BDMV" DIR_SEP "STREAM", file);
 
+    /* Some backups preserve the FMTS playlist but store the clip as M2TS. */
+    if (!fp && strspn(file, "0123456789") == 5 && !strcmp(file + 5, ".fmts")) {
+        char alternate[] = "00000.m2ts";
+        memcpy(alternate, file, 5);
+        fp = disc_open_file(disc, "BDMV" DIR_SEP "STREAM", alternate);
+        return fp ? _open_stream(disc, fp, alternate) : NULL;
+    }
+
     return fp ? _open_stream(disc, fp, file) : fp;
 }
 
