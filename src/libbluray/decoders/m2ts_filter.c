@@ -324,7 +324,8 @@ static void _wipe_packet(uint8_t *p)
 {
     /* set pid to 0x1fff (padding) */
     p[4 + 2] = 0xff;
-    p[4 + 1] |= 0x1f;
+    /* A null packet must not signal the start of the discarded PES. */
+    p[4 + 1] = 0x1f;
 }
 
 int m2ts_filter(M2TS_FILTER *p, uint8_t *buf)

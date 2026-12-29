@@ -1,0 +1,12 @@
+name: M2TS filter
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  padding:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          cc -std=c11 -fsanitize=address,undefined -Isrc tests/m2ts_padding.c src/libbluray/decoders/m2ts_filter.c -o /tmp/padding
+          /tmp/padding
