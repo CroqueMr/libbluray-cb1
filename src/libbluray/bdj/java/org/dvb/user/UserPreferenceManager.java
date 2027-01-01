@@ -38,6 +38,20 @@ public class UserPreferenceManager {
         }
     }
 
+    public static void shutdown() {
+        if (org.videolan.BDJXletContext.getCurrentContext() != null)
+            return;
+        UserPreferenceManager manager;
+        synchronized (instanceLock) {
+            manager = instance;
+        }
+        if (manager != null) {
+            synchronized (manager.listeners) {
+                manager.listeners.clear();
+            }
+        }
+    }
+
     public void read(Preference p) {
         SecurityManager sm = System.getSecurityManager();
         if (sm != null) {

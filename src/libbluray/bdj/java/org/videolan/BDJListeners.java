@@ -21,6 +21,7 @@ package org.videolan;
 import java.util.EventObject;
 import java.util.Iterator;
 import java.util.LinkedList;
+import java.util.WeakHashMap;
 
 import javax.media.ControllerEvent;
 import javax.media.ControllerListener;
@@ -61,6 +62,24 @@ import org.dvb.media.VideoFormatEvent;
 
 public class BDJListeners {
     private LinkedList listeners = new LinkedList();
+
+    /* Some owners, including DiscManager, live across discs in a reused JVM. */
+    private static final WeakHashMap registrations = new WeakHashMap();
+
+    public BDJListeners() {
+        synchronized (registrations) {
+            registrations.put(this, null);
+        }
+    }
+
+    static void shutdown() {
+        Object[] lists;
+        synchronized (registrations) {
+            lists = registrations.keySet().toArray();
+        }
+        for (int i = 0; i < lists.length; i++)
+            ((BDJListeners)lists[i]).clear();
+    }
 
     public void add(Object listener) {
         if (listener != null) {

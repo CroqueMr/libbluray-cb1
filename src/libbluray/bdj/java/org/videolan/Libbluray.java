@@ -437,6 +437,8 @@ public class Libbluray {
             IxcRegistry.shutdown();
             EventManager.shutdown();
             Status.shutdown();
+            BDJListeners.shutdown();
+            org.dvb.user.UserPreferenceManager.shutdown();
             ServiceContextFactoryImpl.shutdown();
             FontFactory.unloadDiscFonts();
         } catch (Throwable e) {

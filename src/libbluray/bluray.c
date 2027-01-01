@@ -326,15 +326,25 @@ static int _queue_event(BLURAY *bd, uint32_t event, uint32_t param)
 
 static int  _bdj_pt_active(BLURAY *bd);
 static void _bdj_pt_push(BLURAY *bd, int is_time, uint32_t ev, uint32_t param, uint64_t title_time);
-static void _bdj_pt_release(BLURAY *bd, uint32_t upto, int all);
+typedef enum {
+    RELEASE_THROUGH_SEQ,
+    RELEASE_ALL,
+    RELEASE_ON_SEEK
+} BDJ_RELEASE_MODE;
+static void _bdj_pt_release(BLURAY *bd, uint32_t upto, BDJ_RELEASE_MODE mode);
 
-static void _bdj_pt_reset(BLURAY *bd)
+static void _bdj_pt_rebase(BLURAY *bd)
 {
-    bd->bdj_pt_position = UINT64_MAX;
     bd->bdj_pt_clock_epoch++;
     bd->bdj_pt_last_psr_time = UINT64_MAX;
     bd->bdj_pt_playitem = UINT32_MAX;
     bd->bdj_pt_chapter = UINT32_MAX;
+}
+
+static void _bdj_pt_reset(BLURAY *bd)
+{
+    bd->bdj_pt_position = UINT64_MAX;
+    _bdj_pt_rebase(bd);
 }
 
 /* PSR 8 is the presentation time. Under BD-J presentation timing the
@@ -1044,6 +1054,7 @@ static void _reset_hdmv_graphics(BLURAY *bd, int keep_plane)
         bd->hdmv_ig_kept = gc_run(bd->graphics_controller, GC_CTRL_RESET, keep_plane, NULL) > 0;
 }
 
+static int _preload_ig_subpath(BLURAY *bd);
 static int _init_ig_stream(BLURAY *bd);
 static void _hdmv_graphics_init(BLURAY *bd, int preloaded);
 
@@ -1814,7 +1825,7 @@ static int _start_bdj(BLURAY *bd, unsigned title)
         }
     }
 
-    _bdj_pt_release(bd, 0, 1);
+    _bdj_pt_release(bd, 0, RELEASE_ALL);
     _bdj_pt_reset(bd);
     return !bdj_process_event(bd->bdjava, BDJ_EVENT_START, title);
 }
@@ -1850,16 +1861,23 @@ static void _bdj_pt_deliver(BLURAY *bd, unsigned idx)
     bd->bdj_pt_releasing = 0;
 }
 
-static void _bdj_pt_release(BLURAY *bd, uint32_t upto, int all)
+static void _bdj_pt_release(BLURAY *bd, uint32_t upto, BDJ_RELEASE_MODE mode)
 {
     const unsigned size = sizeof(bd->bdj_pt_queue) / sizeof(bd->bdj_pt_queue[0]);
     while (bd->bdj_pt_count > 0) {
         unsigned idx = bd->bdj_pt_head;
-        if (!all && (int32_t)(bd->bdj_pt_queue[idx].seq - upto) > 0) {
+        if (mode == RELEASE_THROUGH_SEQ && (int32_t)(bd->bdj_pt_queue[idx].seq - upto) > 0) {
             break;
         }
         bd->bdj_pt_head = (bd->bdj_pt_head + 1) % size;
         bd->bdj_pt_count--;
+        /* Keep register and play-item state in order, but a mark the
+         * viewer skipped must not trigger a branch or finish the title. */
+        if (mode == RELEASE_ON_SEEK && !bd->bdj_pt_queue[idx].is_time &&
+            (bd->bdj_pt_queue[idx].ev == BDJ_EVENT_MARK ||
+             bd->bdj_pt_queue[idx].ev == BDJ_EVENT_END_OF_PLAYLIST)) {
+            continue;
+        }
         _bdj_pt_deliver(bd, idx);
     }
 }
@@ -1931,8 +1949,8 @@ static int _bdj_event(BLURAY *bd, unsigned ev, unsigned param)
                     return 0;
                 /* a seek re-anchors everything: what was held is history */
                 case BDJ_EVENT_SEEK:
-                    _bdj_pt_release(bd, 0, 1);
-                    bd->bdj_pt_position = UINT64_MAX;
+                    _bdj_pt_release(bd, 0, RELEASE_ON_SEEK);
+                    bd->bdj_pt_position = (uint64_t)param * 2;
                     bd->bdj_pt_clock_epoch++;
                     bd->bdj_pt_last_psr_time = (uint64_t)param * 2;
                     break;
@@ -1947,8 +1965,9 @@ static int _bdj_event(BLURAY *bd, unsigned ev, unsigned param)
 
 static void _stop_bdj(BLURAY *bd)
 {
-    _bdj_pt_release(bd, 0, 1);
-    _bdj_pt_reset(bd);
+    /* A stopping Xlet can still query the resume position. */
+    _bdj_pt_release(bd, 0, RELEASE_ALL);
+    _bdj_pt_rebase(bd);
     if (bd->bdjava != NULL) {
         bdj_process_event(bd->bdjava, BDJ_EVENT_STOP, 0);
         _queue_event(bd, BD_EVENT_STILL, 0);
@@ -1958,7 +1977,10 @@ static void _stop_bdj(BLURAY *bd)
 
 static void _close_bdj(BLURAY *bd)
 {
-    _bdj_pt_release(bd, 0, 1);
+    /* Closing the disc cannot present the buffered pictures. */
+    bd->bdj_pt_count = 0;
+    bd->bdj_pt_advertised_seq = 0;
+    bd->bdj_pt_clock_epoch++;
     if (bd->bdjava != NULL) {
         bdj_close(bd->bdjava);
         bd->bdjava = NULL;
@@ -2227,7 +2249,7 @@ static int64_t _seek_internal(BLURAY *bd,
                 bd->hdmv_ig_pid = 0;
                 bd->hdmv_ig_read = 0;
                 _run_gc(bd, GC_CTRL_IG_RESET, 0);
-                _close_preload(&bd->st_ig);
+                _preload_ig_subpath(bd);
                 _init_ig_stream(bd);
                 _hdmv_graphics_init(bd, 1);
             }
@@ -2235,15 +2257,16 @@ static int64_t _seek_internal(BLURAY *bd,
                 bd->hdmv_end_pending = 0;
                 bd->end_of_playlist = 0;
             }
+        } else if (bd->title_type == title_bdj) {
+            bd->end_of_playlist = 0;
         }
 
         /* Update PSR_TIME */
         media_time = _update_time_psr_from_stream(bd);
 
         /* emit notification events */
-        if (media_time >= clip->in_time) {
-            media_time = media_time - clip->in_time + clip->title_time;
-        }
+        media_time = clip->title_time +
+                     (media_time >= clip->in_time ? media_time - clip->in_time : 0);
         _queue_event(bd, BD_EVENT_SEEK, media_time);
         _bdj_event(bd, BDJ_EVENT_SEEK, media_time);
 
@@ -3002,27 +3025,29 @@ static int _preload_ig_subpath(BLURAY *bd)
     unsigned ig_subclip = 0;
     uint16_t ig_pid     = 0;
 
-    if (!bd->graphics_controller) {
-        return 0;
+    if (bd->graphics_controller) {
+        _find_ig_stream(bd, &ig_pid, &ig_subpath, &ig_subclip);
     }
-
-    _find_ig_stream(bd, &ig_pid, &ig_subpath, &ig_subclip);
 
     if (ig_subpath < 0) {
+        _close_preload(&bd->st_ig);
         return 0;
     }
 
-    if (ig_subclip >= bd->title->sub_path[ig_subpath].clip_list.count) {
-        BD_DEBUG(DBG_BLURAY | DBG_CRIT, "_preload_ig_subpath(): invalid subclip id\n");
+    if ((unsigned)ig_subpath >= bd->title->sub_path_count ||
+        ig_subclip >= bd->title->sub_path[ig_subpath].clip_list.count) {
+        BD_DEBUG(DBG_BLURAY | DBG_CRIT, "_preload_ig_subpath(): invalid subpath or subclip id\n");
+        _close_preload(&bd->st_ig);
         return -1;
     }
 
-    if (bd->st_ig.clip == &bd->title->sub_path[ig_subpath].clip_list.clip[ig_subclip]) {
-        BD_DEBUG(DBG_BLURAY | DBG_CRIT, "_preload_ig_subpath(): subpath already loaded");
-        //return 1;
+    /* A seek resets the graphics decoder, not the selected clip's bytes. */
+    const NAV_CLIP *clip = &bd->title->sub_path[ig_subpath].clip_list.clip[ig_subclip];
+    if (bd->st_ig.clip == clip && bd->st_ig.buf) {
+        return 1;
     }
-
-    bd->st_ig.clip = &bd->title->sub_path[ig_subpath].clip_list.clip[ig_subclip];
+    _close_preload(&bd->st_ig);
+    bd->st_ig.clip = clip;
 
     if (bd->title->sub_path[ig_subpath].clip_list.count > 1) {
         BD_DEBUG(DBG_BLURAY | DBG_CRIT, "_preload_ig_subpath(): multi-clip sub paths not supported\n");
@@ -3088,7 +3113,7 @@ static void _close_playlist_internal(BLURAY *bd, int keep_graphics)
     /* the program left this playlist: whatever it has not been shown yet it
      * will not be shown, so hand it over now (the behaviour without
      * presentation timing) and forget the presented position */
-    _bdj_pt_release(bd, 0, 1);
+    _bdj_pt_release(bd, 0, RELEASE_ALL);
     _bdj_pt_reset(bd);
 
     _reset_hdmv_graphics(bd, keep_graphics);
@@ -4014,11 +4039,15 @@ static void _process_psr_restore_event(BLURAY *bd, const BD_PSR_EVENT *ev)
         case PSR_PLAYITEM:
             bd_seek_playitem(bd, ev->new_val);
             return;
-        case PSR_TIME:
+        case PSR_TIME: {
+            const uint32_t epoch = bd->bdj_pt_clock_epoch;
             _clip_seek_time(bd, ev->new_val);
-            _init_ig_stream(bd);
-            _run_gc(bd, GC_CTRL_INIT_MENU, 0);
+            if (epoch == bd->bdj_pt_clock_epoch || !_hold_hdmv_graphics(bd)) {
+                _init_ig_stream(bd);
+                _run_gc(bd, GC_CTRL_INIT_MENU, 0);
+            }
             return;
+        }
 
         case PSR_SELECTED_BUTTON_ID:
         case PSR_MENU_PAGE_ID:
@@ -4456,12 +4485,17 @@ static void _process_hdmv_vm_event(BLURAY *bd, HDMV_EVENT *hev)
                     break;
                 }
             } else {
+                const uint32_t epoch = bd->bdj_pt_clock_epoch;
                 if (hev->event == HDMV_EVENT_PLAY_PL_PM) {
                     bd_seek_mark(bd, hev->param2);
                 } else if (hev->event == HDMV_EVENT_PLAY_PL_PI) {
                     bd_seek_playitem(bd, hev->param2);
                 }
                 bd->hdmv_num_invalid_pl = 0;
+                if (epoch != bd->bdj_pt_clock_epoch && _hold_hdmv_graphics(bd)) {
+                    /* The seek has already queued the new page. */
+                    break;
+                }
             }
 
             /* Initialize preloaded graphics with the first presented picture. */
@@ -4724,7 +4758,7 @@ void bd_bdj_set_presentation_timing(BLURAY *bd, int enable)
 {
     bd_mutex_lock(&bd->mutex);
     if (!enable) {
-        _bdj_pt_release(bd, 0, 1);
+        _bdj_pt_release(bd, 0, RELEASE_ALL);
         _bdj_pt_reset(bd);
     }
     bd->bdj_pt_enabled = !!enable;
@@ -4745,15 +4779,15 @@ uint32_t bd_bdj_pending_seq(BLURAY *bd)
 void bd_bdj_release(BLURAY *bd, uint32_t seq)
 {
     bd_mutex_lock(&bd->mutex);
-    _bdj_pt_release(bd, seq, 0);
+    _bdj_pt_release(bd, seq, RELEASE_THROUGH_SEQ);
     bd_mutex_unlock(&bd->mutex);
 }
 
 void bd_bdj_release_all(BLURAY *bd)
 {
     bd_mutex_lock(&bd->mutex);
-    _bdj_pt_release(bd, 0, 1);
-    _bdj_pt_reset(bd);
+    _bdj_pt_release(bd, 0, RELEASE_ALL);
+    _bdj_pt_rebase(bd);
     bd_mutex_unlock(&bd->mutex);
 }
 
