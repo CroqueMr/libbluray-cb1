@@ -1144,7 +1144,8 @@ BD_PUBLIC void bd_set_scr(BLURAY *bd, int64_t pts);
  * stamps bd_bdj_pending_seq() with the read position after each read and
  * calls bd_bdj_release() when the picture reaches it. HDMV titles, user input,
  * register writes by the application, seeks and title changes are unaffected;
- * anything held is released before a seek, a playlist change or a title change.
+ * a seek skips unpresented marks and playlist ends. Playlist and title
+ * changes release the previous queue. Disc close discards pending items.
  */
 #define BD_BDJ_WAITING_FOR_PLAYLIST 1
 

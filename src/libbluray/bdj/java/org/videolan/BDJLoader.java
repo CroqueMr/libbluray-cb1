@@ -23,6 +23,8 @@ import java.io.File;
 import java.io.InputStream;
 import java.io.InvalidObjectException;
 import java.util.Enumeration;
+import java.util.Iterator;
+import java.util.LinkedList;
 import org.videolan.Logger;
 
 import org.bluray.net.BDLocator;
@@ -325,14 +327,36 @@ public class BDJLoader {
             AppsDatabase db = AppsDatabase.getAppsDatabase();
 
             /* stop xlets first */
+            LinkedList stopping = new LinkedList();
+            LinkedList discApps = new LinkedList();
             Enumeration ids = db.getAppIDs(new CurrentServiceFilter());
             while (ids.hasMoreElements()) {
                 AppID id = (AppID)ids.nextElement();
                 BDJAppProxy proxy = (BDJAppProxy)db.getAppProxy(id);
-                if (proxy != null) {
-                    proxy.stop(true);
+                if (proxy == null)
+                    continue;
+                AppEntry entry = (AppEntry)db.getAppAttributes(id);
+                if (entry != null && entry.getIsServiceBound()) {
+                    BDJAppProxy.AppCommand cmd = proxy.requestStop(true);
+                    if (cmd != null)
+                        stopping.add(cmd);
+                } else {
+                    discApps.add(proxy);
                 }
             }
+
+            /* Service-bound Xlets can call disc applications from destroyXlet.
+             * Send all stops first and share one deadline across the service. */
+            long deadline = System.currentTimeMillis() + 5000;
+            for (Iterator it = stopping.iterator(); it.hasNext(); ) {
+                long left = deadline - System.currentTimeMillis();
+                if (left <= 0 || !((BDJAppProxy.AppCommand)it.next()).waitDone((int)Math.min(left, 5000))) {
+                    logger.error("Timeout stopping service-bound Xlets");
+                    break;
+                }
+            }
+            for (Iterator it = discApps.iterator(); it.hasNext(); )
+                ((BDJAppProxy)it.next()).stop(true);
 
             ids = db.getAppIDs(new CurrentServiceFilter());
             while (ids.hasMoreElements()) {

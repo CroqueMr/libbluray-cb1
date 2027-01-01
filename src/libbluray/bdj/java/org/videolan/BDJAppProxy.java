@@ -91,13 +91,20 @@ class BDJAppProxy implements DVBJProxy, Runnable {
         }
     }
 
-    public void stop(boolean force, int timeout) {
-        AppCommand cmd = new AppCommand(AppCommand.CMD_STOP, Boolean.valueOf(force));
+    AppCommand requestStop(boolean force) {
         synchronized (cmds) {
+            if (released)
+                return null;
+            AppCommand cmd = new AppCommand(AppCommand.CMD_STOP, Boolean.valueOf(force));
             cmds.addLast(cmd);
             cmds.notifyAll();
+            return cmd;
         }
-        if (timeout > 0) {
+    }
+
+    public void stop(boolean force, int timeout) {
+        AppCommand cmd = requestStop(force);
+        if (cmd != null && timeout > 0) {
             if (!cmd.waitDone(timeout)) {
                 logger.error("stop() timeout: Xlet " + context.getThreadGroup().getName());
             }
@@ -143,6 +150,9 @@ class BDJAppProxy implements DVBJProxy, Runnable {
     protected void release() {
         AppCommand cmd = new AppCommand(AppCommand.CMD_STOP, Boolean.valueOf(true));
         synchronized (cmds) {
+            if (released)
+                return;
+            released = true;
             cmds.addLast(cmd);
             cmds.addLast(null);
             cmds.notifyAll();
@@ -417,7 +427,9 @@ class BDJAppProxy implements DVBJProxy, Runnable {
             ((Runnable)arr[i]).run();
     }
 
-    private static class AppCommand {
+    private boolean released; /* guarded by cmds */
+
+    static class AppCommand {
         public AppCommand(int cmd, Object arg) {
             this.cmd = cmd;
             this.arg = arg;
